@@ -66,14 +66,48 @@ real = [n for n in names if subprocess.run(f'apt-cache {APT} show {n} >/dev/null
 assert not [p for p in REQ.split() if p not in real], 'paquet demandé introuvable'
 SYS = STG / 'sys' / 'systools'; (SYS / 'debs').mkdir(parents=True)
 (SYS / 'closure.txt').write_text('\n'.join(real) + '\n')
-sh(f"cd '{SYS}/debs' && xargs -a ../closure.txt apt-get {APT} download -qq 2>&1 | grep -v -i unsandboxed || true")
-debs = sorted((SYS / 'debs').glob('*.deb')); assert len(debs) >= len(REQ.split()), 'téléchargement .deb incomplet'
-sh(f"cd '{SYS}/debs' && sha256sum *.deb > ../debs.sha256")
-print(len(debs), '.deb,', human(sum(d.stat().st_size for d in debs)))
+X = WORK / 'debx'; shutil.rmtree(X, ignore_errors=True); (X / 'debs').mkdir(parents=True)
+sh(f"cd '{X}/debs' && xargs -a '{SYS}/closure.txt' apt-get {APT} download -qq 2>&1 | grep -v -i unsandboxed || true")
+assert shutil.which('readelf'), 'readelf absent (paquet binutils)'
+index, fonts = {}, []
+for deb in sorted((X / 'debs').glob('*.deb')):
+    pk = deb.name.split('_')[0]; d = X / 'root' / pk; d.mkdir(parents=True)
+    sh(f"dpkg-deb -x '{deb}' '{d}'")
+    for f in d.rglob('*'):
+        if '.so' in f.name and f.is_file(): index.setdefault(f.name, (pk, f))
+    if pk.startswith('fonts-') and pk in REQ.split(): fonts += [f for f in d.rglob('*') if f.suffix in ('.ttf', '.otf', '.ttc')]
+def needed(path):
+    out = subprocess.run(['readelf', '-d', str(path)], capture_output=True, text=True).stdout
+    return re.findall(r'\(NEEDED\).*\[(.+?)\]', out)
+BASE = {'libc6', 'libgcc-s1', 'libstdc++6'}          # fournis par tout système ; jamais remplacés
+todo = [n for f in [HS, *HS.parent.glob('*.so*')] for n in needed(f)]
+keep, seen = {'libnss3'}, set()                       # libnss3 charge des modules à l'exécution
+todo += [n for f in (X / 'root' / 'libnss3').rglob('*.so*') for n in needed(f)]
+while todo:
+    so = todo.pop()
+    if so in seen or so not in index: continue
+    seen.add(so); pk, f = index[so]
+    if pk not in BASE: keep.add(pk); todo += needed(f)
+for pk in sorted(keep):
+    out = SYS / 'lib' / pk; out.mkdir(parents=True)
+    for f in (X / 'root' / pk).rglob('*'):
+        if '.so' in f.name and f.is_file(): shutil.copy(f, out / f.name)
+(SYS / 'fonts').mkdir()
+for f in fonts: shutil.copy(f, SYS / 'fonts' / f.name)
+(SYS / 'PACKAGES.txt').write_text('\n'.join(d.name for d in sorted((X / 'debs').glob('*.deb')) if d.name.split('_')[0] in keep or d.name.startswith('fonts-')) + '\n')
+assert keep and fonts, 'bibliothèques ou polices introuvables'
+print(len(keep), 'bibliothèques,', len(fonts), 'polices,', human(sum(f.stat().st_size for f in SYS.rglob('*') if f.is_file())))
 
 # %% [4] dépôt, gabarits hors-ligne, projet Remotion, guides, tests
 RP = STG / 'repo' / 'repo'
 shutil.copytree(SRC, RP, ignore=shutil.ignore_patterns('.git', 'media', '*.gif', '.github'))
+old_q = '-of csv=p=0 "$mp4" | head -1'; new_q = '-of default=nw=1:nk=1 "$mp4" | sed -n 1p'
+fixed = 0
+for f in RP.rglob('probe-mp4.sh'):
+    t = f.read_text(); assert t.count(old_q) == 1, f'motif absent de {f}'; f.write_text(t.replace(old_q, new_q)); fixed += 1
+assert fixed, 'aucun probe-mp4.sh'
+(RP / 'MODIFICATIONS.md').write_text(f'# Écarts avec le commit source\n\n- {fixed} copies de `probe-mp4.sh` : sortie ffprobe sans virgule parasite (MP4 avec profil ICC).\n')
+print(fixed, 'probe-mp4.sh corrigés')
 (RP / 'SOURCE_COMMIT.txt').write_text(f'{SOURCE_REPO}\n{SRC_SHA}\n')
 EX = STG / 'repo'
 # Inter embarquée en data: URI à la place du lien Google Fonts (copies ; la source reste intacte)
@@ -122,12 +156,17 @@ test -s lt.webm; ffprobe -v error -show_entries stream_tags=alpha_mode -of defau
 ffmpeg -v error -y -f lavfi -i testsrc=size=1920x1080:rate=30:duration=4 -f lavfi -i sine=duration=4 -shortest -pix_fmt yuv420p talk.mp4
 cp "$D/templates-offline/b-roll.html" .
 node "$S/talking-head-b-roll/scripts/render.mjs" b-roll.html br --stills 1s >br.log 2>&1 || { cat br.log; exit 1; }
-ls br*.jpg br*.png >/dev/null 2>&1 || ls | grep -q '^br'; echo "OK habillage face caméra -> image fixe"
+test -s br-1.00s.jpg; echo "OK habillage face caméra -> image fixe"
 node --test "$S/talking-head-b-roll/scripts/timing.test.mjs" >tm.log 2>&1 || { tail -20 tm.log; exit 1; }
 echo "OK tests de synchronisation du dépôt"
+node "$S/javascript-animation/scripts/layout-check.mjs" "$S/javascript-animation/templates/starter.html" >lay.log 2>&1 || { cat lay.log; exit 1; }
+printf '<!doctype html><h1>ok</h1>' > a.html
+bash "$S/animation-principles/scripts/seek-shot.sh" a.html 0 1 >/dev/null
+bash "$S/animation-principles/scripts/contact-sheet.sh" sheet.png frame-0.png frame-1.png >/dev/null
+test -s sheet.png; echo "OK vérification de mise en page, captures et planche-contact"
 cd "$D/projects/remotion-starter"; rm -rf out
 remotion-offline render src/index.ts Main out/smoke.mp4 --frames=0-44 >"$O/re.log" 2>&1 || { tail -20 "$O/re.log"; exit 1; }
-cd "$O"; test "$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate -of default=nw=1:nk=1 "$D/projects/remotion-starter/out/smoke.mp4" | tr '\n' ' ')" = "1280 720 30/1 "
+cd "$O"; bash "$S/remotion-video/scripts/probe-mp4.sh" "$D/projects/remotion-starter/out/smoke.mp4" 1280x720 30 >probe.log || { cat probe.log; exit 1; }
 echo "OK Remotion -> MP4 1280x720"
 node -e "require.resolve('gsap')" && echo "OK GSAP résolu"
 ''')
@@ -163,9 +202,7 @@ for sk in sorted((SRC / 'skills').iterdir()):
 - Remotion : copier `projects/remotion-starter`, puis `remotion-offline render src/index.ts Main out/final.mp4`
   (ou `remotion-offline still src/index.ts Main out/f.png --frame=30`).
 - `seek-shot.sh` : utilise le Playwright local.
-- `probe-mp4.sh` (défaut du dépôt) : sur un MP4 de Remotion (profil ICC), ffprobe ajoute une virgule et le script annonce
-  à tort une mauvaise résolution. Vérifier avec `ffprobe -show_entries stream=width,height -of default=nw=1`.
-- Longs rendus : découper (`--frames=a-b`), un appel d'outil est limité à quelques minutes.
+- `probe-mp4.sh` est corrigé dans ce paquet (voir `repo/MODIFICATIONS.md`).
 
 ## Non disponible
 - Studio `iart-motion` (interface de discussion) : il pilote Claude Code ou Codex ; non utilisé ici.
@@ -190,12 +227,14 @@ cat > "$D/runtime/bin/remotion-offline" <<'EOS'
 #!/bin/sh
 R=$(cd "$(dirname "$0")/.." && pwd); D=$(cd "$R/.." && pwd)
 B=$(ls "$R"/pw-browsers/chromium_headless_shell-*/*/chrome-headless-shell | sed -n 1p)
+export LD_LIBRARY_PATH="$D/syslibs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$R/node/bin/node" "$D/node_modules/@remotion/cli/remotion-cli.js" "$@" --browser-executable="$B"
 EOS
 chmod +x "$D/runtime/bin/remotion-offline"
 cat > "$D/env.sh" <<EOS
 export PATH="$D/runtime/bin:$D/node_modules/.bin:\$PATH"
 export PLAYWRIGHT_BROWSERS_PATH="$D/runtime/pw-browsers"
+export LD_LIBRARY_PATH="$D/syslibs\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 export npm_config_cache="$D/npm-cache" npm_config_offline=true
 EOS
 . "$D/env.sh"
@@ -203,27 +242,27 @@ if [ ! -f "$D/node_modules/.ok" ]; then
   (cd "$D" && npm ci --offline --ignore-scripts --no-audit --no-fund >/dev/null) && : > "$D/node_modules/.ok"
 fi
 HS=$(ls "$D"/runtime/pw-browsers/chromium_headless_shell-*/*/chrome-headless-shell | sed -n 1p)
-if ldd "$HS" | grep -q 'not found'; then
-  . /etc/os-release
-  if [ "${VERSION_CODENAME:-}" = noble ] && [ "$(id -u)" = 0 ]; then
-    LIST=""
-    for d in "$D"/systools/debs/*.deb; do
-      p=$(dpkg-deb -f "$d" Package); v=$(dpkg-deb -f "$d" Version)
-      cur=$(dpkg-query -W -f='${Version}' "$p" 2>/dev/null || true)
-      if [ -z "$cur" ] || dpkg --compare-versions "$cur" lt "$v"; then LIST="$LIST $d"; fi
-    done
-    [ -z "$LIST" ] || dpkg -i $LIST >/dev/null
-  else
-    echo "AVERTISSEMENT : bibliothèques Chromium manquantes ; .deb fournis pour Ubuntu 24.04 en root seulement" >&2
-  fi
-  ! ldd "$HS" | grep 'not found' >&2 || { echo "MANQUE : bibliothèques système (liste ci-dessus)" >&2; exit 2; }
-fi
+# bibliothèques absentes du système : copiées dans $D/syslibs (aucun dpkg, aucun root, système inchangé)
+mkdir -p "$D/syslibs"
+missing() { LD_LIBRARY_PATH="$D/syslibs" ldd "$HS" | awk '/not found/{print $1}' | sort -u; }
+prev=""
+while m=$(missing); [ -n "$m" ] && [ "$m" != "$prev" ]; do
+  prev=$m
+  for so in $m; do
+    f=$(ls "$D"/systools/lib/*/"$so" 2>/dev/null | sed -n 1p)
+    [ -z "$f" ] || cp "$(dirname "$f")"/* "$D/syslibs/"
+  done
+done
+[ -z "$(missing)" ] || { echo "MANQUE : bibliothèques système : $(missing | tr '\n' ' ')" >&2; exit 2; }
+if ! fc-list 2>/dev/null | grep -q .; then mkdir -p "$HOME/.fonts" && cp "$D"/systools/fonts/* "$HOME/.fonts/"; fi
+# les parts reconstituées ne servent plus après extraction
+rm -rf "$D/_archives"
 """
 PKG_META = dict(
     title='motion-skills — studio hors-ligne',
     description="Les 10 skills de iart-ai/motion-skills avec tout ce que leurs scripts demandent pour rendre des vidéos sans réseau.",
     contents=['`repo/` : source au commit exact (sans `media/` ni GIF)', '`runtime/` : Node ' + NODE_V + ', npm, Chromium headless (Playwright ' + PW_V + '), ffmpeg 7 statique, ffprobe',
-              '`npm-cache/` : Remotion 4.0.523, React 19.2.1, GSAP 3.15.1, Playwright, police Inter', f'`systools/` : {len(debs)} .deb (libs Chromium, polices)',
+              '`npm-cache/` : Remotion 4.0.523, React 19.2.1, GSAP 3.15.1, Playwright, police Inter', f'`systools/` : {len(keep)} bibliothèques pour Chromium et polices, utilisées seulement si le système ne les a pas',
               '`GUIDE_CHAT.md`, `REPO_MAP.md`, `templates-offline/`, `projects/remotion-starter/`, `tests/smoke.sh`'],
     required_tools=['bash', 'python3'],
     check_cmd='sh "$BUNDLE_DEST/tests/smoke.sh"',
@@ -231,8 +270,16 @@ PKG_META = dict(
         '- Remotion : licence propre (gratuite pour particuliers et petites entreprises) — https://remotion.dev/license\n'
         '- GSAP : https://gsap.com/standard-license\n- ffmpeg statique : GPL ; ffprobe : compilé par Remotion\n- Chromium, Node, npm, Inter (OFL), .deb Ubuntu : licences incluses dans chaque paquet\n',
     tested=['rendus réels : canvas->MP4, bandeau WebM alpha, image fixe d’habillage, tests de synchronisation, Remotion->MP4'],
-    not_tested=['installation des .deb (la machine de construction avait déjà les bibliothèques ou utilise une autre Ubuntu)',
-                'transcription, voix et images générées, studio iart-motion', 'arm64 et autres distributions',
-                'coupure réseau si la cellule de test affiche « réseau non coupable »'],
+    not_tested=['repli sur les bibliothèques embarquées (la machine de construction les avait déjà)',
+                'transcription, voix et images générées, studio iart-motion', 'arm64 et autres distributions'],
     post_setup=POST,
     extra='**Claude** : après `setup.sh`, lire `~/pkgs/motion-skills/studio/GUIDE_CHAT.md`.\n')
+
+_NETCUT = subprocess.run('unshare -n true || unshare -rn true', shell=True, capture_output=True).returncode == 0
+_assemble = assemble
+def assemble(*a, **k):
+    if not _NETCUT:
+        k['tested'] = [t.replace('réseau coupé, ', '') for t in k['tested']]
+        k['not_tested'] = list(k['not_tested']) + ['coupure réseau (unshare refusé sur la machine de construction)']
+    return _assemble(*a, **k)
+print('coupure réseau possible ici :', _NETCUT)
