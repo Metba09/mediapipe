@@ -1,0 +1,11 @@
+{
+ "project": "motion-skills",
+ "source_repo": "https://github.com/iart-ai/motion-skills.git",
+ "source_commit": "eaa73411fc299ef205c89ada88f0d74f018378d1",
+ "target_repo": "Metba09/Package-motion-skills",
+ "version_from": "packages/iart-local/package.json:version",
+ "packages": [
+  {"name": "studio", "kind": "custom", "snippet": "studio.custom.py",
+   "summary": "10 skills + Node 22, cache npm (Remotion, GSAP, Playwright), Chromium headless, ffmpeg, bibliothèques système"}
+ ]
+}
