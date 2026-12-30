@@ -1,0 +1,11 @@
+{
+ "project": "codegraph",
+ "source_repo": "https://github.com/colbymchenry/codegraph.git",
+ "source_commit": "79c6674298221bc35e46b06aefbb0de7ccdab8e3",
+ "target_repo": "Metba09/Package-codegraph",
+ "version_from": "package.json:version",
+ "packages": [
+  {"name": "runtime", "kind": "custom", "summary": "CodeGraph officiel 1.6.7 linux-x64 (Node inclus), prêt à l'emploi", "snippet": "runtime.py", "binary_version": "1.6.7", "needs_source": true},
+  {"name": "dev", "kind": "custom", "summary": "code récent + Node 22 + cache npm + noyau Rust compilé + crates vendorisées", "snippet": "dev.py", "node_version": "22.24.0", "npm_version": "10.9.9", "rust_version": "1.100.1", "needs_source": true}
+ ]
+}
